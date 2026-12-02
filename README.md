@@ -146,13 +146,24 @@ the token is verified against the provider's JWKS:
 - **JWKS is cached 5 minutes** per URL, so each login does not fetch
   keys again. If the token's `kid` is missing from the cache (the
   provider just rotated keys), the JWKS is fetched fresh once before
-  the token is rejected. `laravel_socialite::clear_jwks_cache()`
+  the token is rejected — but at most once per 30 seconds per URL, so
+  a flood of fake tokens with random `kid`s cannot force one outbound
+  request per login attempt. `laravel_socialite::clear_jwks_cache()`
   empties the cache (use it in tests that fake JWKS, or on emergency
   key rotation).
 - **`exp` is required**; tokens without it are rejected. Server clock
   skew is tolerated up to 5 seconds, and `iat`/`nbf` are checked when
   present. Non-RSA keys in a JWKS are skipped, and the header `alg`
   must be `RS256`.
+- **ID tokens only for the mobile flow.** A driver built with
+  `Manager::verifier` rejects access tokens: Google/Facebook access
+  tokens are refused before any userinfo/Graph call, and providers
+  without ID-token verification (GitHub, etc.) refuse every token.
+  This matters because the userinfo/Graph path never checks the
+  audience — a Google access token issued for any other app could
+  otherwise be used to log in here (token substitution). The regular
+  web driver from `Manager::driver` still accepts access tokens via
+  userinfo, exactly like upstream `userFromToken`.
 
 For the mobile flow, the driver does not need a client secret or a
 redirect URL — only the client ID (plus extra audiences). Build it

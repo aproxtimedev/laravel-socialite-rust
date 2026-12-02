@@ -303,6 +303,9 @@ impl Manager {
         }
         let mut config = ProviderConfig::new(client_id, "", "");
         config.audiences = audiences.iter().map(|aud| (*aud).to_owned()).collect();
+        // Verifier hanya menerima ID token (JWT) — access token
+        // ditolak, supaya token aplikasi lain tidak bisa dipakai login.
+        config.id_token_only = true;
         self.build_provider_unchecked(name, config)
     }
 

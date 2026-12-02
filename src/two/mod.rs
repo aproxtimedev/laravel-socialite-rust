@@ -52,6 +52,13 @@ pub struct ProviderConfig {
     /// atau bundle ID iOS + Services ID untuk Apple. Diisi dari env
     /// `<PROVIDER>_AUDIENCES` (dipisah koma) lewat [`crate::SocialiteConfig`].
     pub audiences: Vec<String>,
+    /// Bila true, driver hanya menerima ID token (JWT) yang
+    /// diverifikasi terhadap JWKS — access token ditolak. Dipasang oleh
+    /// [`crate::Manager::verifier`] untuk alur mobile: access token
+    /// Google/Facebook yang diterbitkan untuk aplikasi lain tidak boleh
+    /// dipakai login di sini (serangan token substitution), karena jalur
+    /// userinfo/Graph tidak mengecek audience sama sekali.
+    pub id_token_only: bool,
     /// Scope tambahan di luar [`Provider::default_scopes`].
     pub scopes: Vec<String>,
     /// Parameter tambahan yang dikirim di authorize + token request
@@ -177,6 +184,15 @@ pub trait Provider: ProviderContract {
 
     /// Apakah driver ini memakai PKCE secara default (Twitter/X: true).
     fn default_pkce(&self) -> bool {
+        false
+    }
+
+    /// Apakah driver ini memverifikasi ID token (JWT) terhadap JWKS.
+    /// Benar untuk Google, Facebook (OIDC), dan Apple. Driver lain
+    /// (GitHub, dsb.) tidak punya ID token: bila `id_token_only`
+    /// dipasang, [`Provider::user_from_token`] menolak semua token
+    /// dari driver itu.
+    fn supports_id_token(&self) -> bool {
         false
     }
 
@@ -320,6 +336,12 @@ pub trait Provider: ProviderContract {
     ) -> Pin<Box<dyn Future<Output = Result<User, Error>> + Send + '_>> {
         let token = token.to_owned();
         Box::pin(async move {
+            // Jalur `id_token_only` (verifier mobile): provider tanpa
+            // verifikasi ID token menolak semua token — access token
+            // mereka tidak bisa dicek audience-nya.
+            if self.config().id_token_only && !self.supports_id_token() {
+                return Err(Error::provider("provider ini tidak memverifikasi ID token"));
+            }
             let raw = self.get_user_by_token(&token).await?;
             let mut user = self.map_user(raw);
             user.token = Some(token);

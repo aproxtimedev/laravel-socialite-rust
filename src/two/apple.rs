@@ -108,6 +108,10 @@ impl Provider for AppleProvider {
         " "
     }
 
+    fn supports_id_token(&self) -> bool {
+        true
+    }
+
     fn code_fields(
         &self,
         state: Option<&str>,

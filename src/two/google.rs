@@ -68,10 +68,24 @@ impl Provider for GoogleProvider {
         " "
     }
 
+    fn supports_id_token(&self) -> bool {
+        true
+    }
+
     fn get_user_by_token(
         &self,
         token: &str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + '_>> {
+        // Jalur `id_token_only` (verifier mobile): access token
+        // (`ya29...`) bukan JWT — jalurnya userinfo, yang tidak
+        // mengecek audience. Terima hanya JWT.
+        if self.config.id_token_only && !is_jwt_token(token) {
+            return Box::pin(async {
+                Err(Error::provider(
+                    "token bukan ID token (JWT); access token ditolak",
+                ))
+            });
+        }
         let token = token.to_owned();
         let audiences = self.config.audiences();
         Box::pin(async move {

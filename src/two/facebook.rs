@@ -100,10 +100,25 @@ impl Provider for FacebookProvider {
         &["email"]
     }
 
+    fn supports_id_token(&self) -> bool {
+        true
+    }
+
     fn get_user_by_token(
         &self,
         token: &str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + '_>> {
+        // Jalur `id_token_only` (verifier mobile): access token
+        // Facebook tanpa `kid` jalurnya Graph — tanpa client secret
+        // tidak ada appsecret_proof, jadi token aplikasi lain pun
+        // lolos. Terima hanya ID token (JWT dengan `kid`).
+        if self.config.id_token_only && !has_kid(token) {
+            return Box::pin(async {
+                Err(Error::provider(
+                    "token bukan ID token (JWT); access token ditolak",
+                ))
+            });
+        }
         let token = token.to_owned();
         let audiences = self.config.audiences();
         let client_secret = self.config.client_secret.clone();

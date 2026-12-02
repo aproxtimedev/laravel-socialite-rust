@@ -239,15 +239,26 @@ impl Jwk {
 
 struct CachedJwks {
     fetched_at: Instant,
+    /// Kapan terakhir ambil-ulang paksa untuk URL ini. Tanpa ini,
+    /// token palsu dengan `kid` acak memicu satu request keluar ke
+    /// Google/Apple di setiap request — dibanjiri, server kita bisa
+    /// kena rate limit dan login yang sah ikut gagal.
+    last_forced_refresh: Option<Instant>,
     jwks: Jwks,
 }
+
+/// Jeda minimum antar ambil-ulang paksa JWKS per URL.
+pub const JWKS_FORCE_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 static JWKS_CACHE: LazyLock<Mutex<HashMap<String, CachedJwks>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Ambil JWKS, memakai cache 5 menit per URL bila masih segar.
 /// `force_refresh` melewati cache (dipakai saat `kid` tidak ditemukan,
-/// karena provider mungkin baru merotasi kunci).
+/// karena provider mungkin baru merotasi kunci) — tapi paling sering
+/// sekali per 30 detik per URL: bila ambil-ulang sudah terjadi dalam
+/// jangka itu, JWKS cache dipakai lagi dan token ditolak tanpa
+/// request keluar.
 async fn fetch_jwks(url: &str, force_refresh: bool) -> Result<Jwks, Error> {
     if !force_refresh
         && let Some(cached) = JWKS_CACHE
@@ -257,6 +268,23 @@ async fn fetch_jwks(url: &str, force_refresh: bool) -> Result<Jwks, Error> {
             .filter(|cached| cached.fetched_at.elapsed() < JWKS_CACHE_TTL)
     {
         return Ok(cached.jwks.clone());
+    }
+
+    if force_refresh {
+        let mut cache = JWKS_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.get_mut(url) {
+            if let Some(last) = entry.last_forced_refresh
+                && last.elapsed() < JWKS_FORCE_REFRESH_MIN_INTERVAL
+            {
+                // Terlalu cepat sejak ambil-ulang terakhir: pakai
+                // JWKS cache — `kid` tetap tidak ketemu, jadi token
+                // ditolak tanpa request keluar.
+                return Ok(entry.jwks.clone());
+            }
+            entry.last_forced_refresh = Some(Instant::now());
+        }
     }
 
     let jwks: Jwks = client::get(url)
@@ -271,6 +299,11 @@ async fn fetch_jwks(url: &str, force_refresh: bool) -> Result<Jwks, Error> {
             url.to_owned(),
             CachedJwks {
                 fetched_at: Instant::now(),
+                last_forced_refresh: if force_refresh {
+                    Some(Instant::now())
+                } else {
+                    None
+                },
                 jwks: jwks.clone(),
             },
         );

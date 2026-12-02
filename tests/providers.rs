@@ -999,3 +999,147 @@ async fn manager_verifier_needs_only_client_id(app: Application) {
         .expect("verifier memverifikasi ID token");
     assert_eq!(user.id, "google-123");
 }
+
+/// --- Putaran ketiga review (2026-12-02): verifier hanya menerima ID
+/// token, dan ambil-ulang JWKS dibatasi ---
+
+#[laravel::test(app = create_app)]
+async fn google_verifier_rejects_access_token(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    // Bila kode salah memanggil userinfo, fake ini akan mengembalikan
+    // profil yang valid — jadi error di bawah membuktikan penolakan
+    // terjadi sebelum request keluar.
+    let http = client::fake().with(
+        "googleapis.com/oauth2/v3/userinfo*",
+        json!({
+            "sub": "google-123",
+            "email": "taylor@laravel.com",
+            "verified_email": true,
+            "name": "Taylor",
+        }),
+    );
+
+    let manager = Manager::empty();
+    let driver = manager
+        .verifier("google", "google-client-id", &[])
+        .expect("verifier dibuat");
+    let error = driver
+        .user_from_token("ya29.token-untuk-aplikasi-lain")
+        .await
+        .expect_err("access token ditolak verifier");
+    assert!(format!("{error}").contains("ID token"));
+    assert_eq!(
+        http.sent()
+            .into_iter()
+            .filter(|request| request.url().contains("userinfo"))
+            .count(),
+        0,
+        "userinfo tidak boleh dipanggil untuk access token"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn google_driver_still_accepts_access_token(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    let _http = client::fake().with(
+        "googleapis.com/oauth2/v3/userinfo*",
+        json!({
+            "sub": "google-123",
+            "email": "taylor@laravel.com",
+            "verified_email": true,
+            "name": "Taylor",
+        }),
+    );
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    let user = provider
+        .user_from_token("ya29.access-token-biasa")
+        .await
+        .expect("driver web tetap menerima access token via userinfo");
+    assert_eq!(user.id, "google-123");
+}
+
+#[laravel::test(app = create_app)]
+async fn facebook_verifier_rejects_access_token(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let http = client::fake().with(
+        "graph.facebook.com/v20.0/me*",
+        json!({ "id": "fb-123", "name": "Taylor", "email": "taylor@laravel.com" }),
+    );
+
+    let manager = Manager::empty();
+    let driver = manager
+        .verifier("facebook", "facebook-app-id", &[])
+        .expect("verifier dibuat");
+    assert!(
+        driver
+            .user_from_token("EAAC-token-aplikasi-lain")
+            .await
+            .is_err(),
+        "access token Facebook ditolak verifier"
+    );
+    assert_eq!(
+        http.sent()
+            .into_iter()
+            .filter(|request| request.url().contains("/me"))
+            .count(),
+        0,
+        "Graph tidak boleh dipanggil untuk access token"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn github_verifier_rejects_any_token(app: Application) {
+    let _app = app;
+    let manager = Manager::empty();
+    let driver = manager
+        .verifier("github", "github-client-id", &[])
+        .expect("verifier dibuat");
+    assert!(
+        driver.user_from_token("ghp_token-apa-pun").await.is_err(),
+        "GitHub tidak punya ID token, jadi verifier selalu menolak"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn jwks_forced_refresh_is_rate_limited(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let valid = key.sign(jwt_header(), google_claims(unix_now()));
+    let http = client::fake().with(
+        "googleapis.com/oauth2/v3/certs",
+        client::sequence()
+            .push(key.jwks.clone())
+            .push(key.jwks.clone()),
+    );
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&valid)
+        .await
+        .expect("login pertama mengisi cache JWKS");
+
+    // Dua token palsu dengan `kid` acak, berurutan — seperti banjir.
+    for kid in ["kid-acak-1", "kid-acak-2"] {
+        let fake = key.sign(jwt_header_with_kid(kid), google_claims(unix_now()));
+        assert!(provider.user_from_token(&fake).await.is_err());
+    }
+    let jwks_requests = http
+        .sent()
+        .into_iter()
+        .filter(|request| request.url().contains("oauth2/v3/certs"))
+        .count();
+    assert_eq!(
+        jwks_requests, 2,
+        "ambil-ulang paksa paling sering sekali per 30 detik: 1 awal + 1 paksa"
+    );
+}
