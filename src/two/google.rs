@@ -73,14 +73,15 @@ impl Provider for GoogleProvider {
         token: &str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + '_>> {
         let token = token.to_owned();
-        let client_id = self.config.client_id.clone();
+        let audiences = self.config.audiences();
         Box::pin(async move {
             if is_jwt_token(&token) {
                 return verify_rs256_token(
                     &token,
                     "https://www.googleapis.com/oauth2/v3/certs",
-                    "https://accounts.google.com",
-                    &client_id,
+                    // Google menerbitkan `iss` dengan dan tanpa `https://`.
+                    &["https://accounts.google.com", "accounts.google.com"],
+                    &audiences,
                 )
                 .await;
             }

@@ -50,6 +50,10 @@ pub struct SocialiteConfig {
     pub google_client_secret: Option<String>,
     #[env("GOOGLE_REDIRECT_URI")]
     pub google_redirect_uri: Option<String>,
+    /// Audience tambahan untuk verifikasi ID token Google (dipisah koma),
+    /// mis. client ID Android + iOS. `GOOGLE_CLIENT_ID` selalu diterima.
+    #[env("GOOGLE_AUDIENCES")]
+    pub google_audiences: Option<String>,
 
     #[env("GITHUB_CLIENT_ID")]
     pub github_client_id: Option<String>,
@@ -64,6 +68,9 @@ pub struct SocialiteConfig {
     pub facebook_client_secret: Option<String>,
     #[env("FACEBOOK_REDIRECT_URI")]
     pub facebook_redirect_uri: Option<String>,
+    /// Audience tambahan untuk verifikasi ID token Facebook (dipisah koma).
+    #[env("FACEBOOK_AUDIENCES")]
+    pub facebook_audiences: Option<String>,
 
     #[env("GITLAB_CLIENT_ID")]
     pub gitlab_client_id: Option<String>,
@@ -150,6 +157,11 @@ pub struct SocialiteConfig {
     pub apple_client_secret: Option<String>,
     #[env("APPLE_REDIRECT_URI")]
     pub apple_redirect_uri: Option<String>,
+    /// Audience tambahan untuk verifikasi ID token Apple (dipisah koma),
+    /// mis. Services ID bila aplikasi juga login lewat web Android.
+    /// `APPLE_CLIENT_ID` (bundle ID iOS) selalu diterima.
+    #[env("APPLE_AUDIENCES")]
+    pub apple_audiences: Option<String>,
 }
 
 /// Factory driver kustom (upstream: `extend()`).
@@ -287,7 +299,7 @@ impl Manager {
                 redirect.clone().unwrap_or_default(),
             )
         };
-        let config = match name {
+        let mut config = match name {
             "google" => get(
                 &config.google_client_id,
                 &config.google_client_secret,
@@ -382,6 +394,14 @@ impl Manager {
             ),
             _ => return Err(Error::UnknownDriver(name.to_owned())),
         };
+        // Audience tambahan dari env (dipisah koma) untuk provider yang
+        // memverifikasi ID token.
+        match name {
+            "google" => config.audiences = split_list(&self.config.google_audiences),
+            "facebook" => config.audiences = split_list(&self.config.facebook_audiences),
+            "apple" => config.audiences = split_list(&self.config.apple_audiences),
+            _ => {}
+        }
         Ok(config)
     }
 
@@ -389,6 +409,19 @@ impl Manager {
     pub fn gitlab_host(&self) -> Option<&str> {
         self.config.gitlab_host.as_deref()
     }
+}
+
+/// Pecah daftar dipisah koma dari env menjadi `Vec<String>` (spasi
+/// dirapikan, entri kosong dibuang).
+fn split_list(value: &Option<String>) -> Vec<String> {
+    value
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl FactoryContract for Manager {

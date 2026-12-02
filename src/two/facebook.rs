@@ -105,7 +105,7 @@ impl Provider for FacebookProvider {
         token: &str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + '_>> {
         let token = token.to_owned();
-        let client_id = self.config.client_id.clone();
+        let audiences = self.config.audiences();
         let client_secret = self.config.client_secret.clone();
         let graph_url = self.graph_url();
         let version = self.version.clone();
@@ -113,7 +113,7 @@ impl Provider for FacebookProvider {
         let expected_nonce = self.expected_nonce.clone();
         Box::pin(async move {
             if has_kid(&token) {
-                return user_from_oidc_token(&token, &client_id, expected_nonce.as_deref()).await;
+                return user_from_oidc_token(&token, &audiences, expected_nonce.as_deref()).await;
             }
             let mut query = vec![
                 ("access_token".to_owned(), token.clone()),
@@ -172,14 +172,14 @@ fn has_kid(token: &str) -> bool {
 /// Profil dari ID token OIDC: verifikasi JWKS, `aud`, `iss`, lalu nonce.
 async fn user_from_oidc_token(
     token: &str,
-    client_id: &str,
+    audiences: &[&str],
     expected_nonce: Option<&str>,
 ) -> Result<Value, Error> {
     let mut claims = verify_rs256_token(
         token,
         "https://limited.facebook.com/.well-known/oauth/openid/jwks/",
-        "https://www.facebook.com",
-        client_id,
+        &["https://www.facebook.com"],
+        audiences,
     )
     .await?;
     let Some(expected) = expected_nonce else {

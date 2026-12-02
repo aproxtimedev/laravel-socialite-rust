@@ -2,9 +2,9 @@
 //!
 //! OAuth1 and OAuth2 login client: provider drivers, user mapping,
 //! state handling, and a test fake — mirroring the upstream PHP package
-//! (`~/workspace/upstream/socialite`), plus an Apple provider (upstream
-//! Socialite core has none; Apple is covered here because the app needs
-//! it).
+//! (<https://github.com/laravel/socialite>), plus an Apple provider
+//! (upstream Socialite core has none; Apple is covered here because the
+//! app needs it).
 //!
 //! # Memakai dari app Laravel Rust
 //!
@@ -43,6 +43,7 @@ pub mod user;
 pub use contracts::{FactoryContract, ProviderContract, UserContract};
 pub use error::Error;
 pub use framework::{SocialDriver, register_drivers};
+pub use jwt::clear_jwks_cache;
 pub use manager::{Manager, SocialiteConfig};
 pub use one::twitter::TwitterOneProvider;
 pub use testing::{FakeProvider, SocialiteFake};

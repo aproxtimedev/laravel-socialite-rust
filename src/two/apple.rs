@@ -126,13 +126,13 @@ impl Provider for AppleProvider {
         // Tidak ada userinfo endpoint: token di sini adalah ID token,
         // yang diverifikasi terhadap JWKS seperti di grant `social`.
         let token = token.to_owned();
-        let client_id = self.config.client_id.clone();
+        let audiences = self.config.audiences();
         Box::pin(async move {
             verify_rs256_token(
                 &token,
                 "https://appleid.apple.com/auth/keys",
-                "https://appleid.apple.com",
-                &client_id,
+                &["https://appleid.apple.com"],
+                &audiences,
             )
             .await
         })
@@ -154,7 +154,7 @@ impl Provider for AppleProvider {
         // jadi signature-nya tidak perlu diverifikasi lagi (waiver yang
         // sama dipakai modul social framework) — tapi iss/aud/exp tetap
         // dicek.
-        let client_id = self.config.client_id.clone();
+        let audiences = self.config.audiences();
         let id_token = tokens.id_token.clone();
         let tokens = tokens.clone();
         Box::pin(async move {
@@ -168,7 +168,7 @@ impl Provider for AppleProvider {
                 .nth(1)
                 .ok_or_else(|| Error::provider("id_token Apple bukan JWT"))?;
             let claims = decode_json_part(payload)?;
-            check_claims(&claims, "https://appleid.apple.com", &client_id)?;
+            check_claims(&claims, &["https://appleid.apple.com"], &audiences)?;
             let mut user = AppleProvider::map_claims(claims);
             user.token = Some(tokens.access_token.clone());
             user.refresh_token = tokens.refresh_token.clone();

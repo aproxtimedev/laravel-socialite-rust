@@ -3,6 +3,13 @@
 //!
 //! Test yang menyentuh jaringan memakai `client::fake()` di dalam scope
 //! aplikasi (lihat `create_app`), jadi tidak ada request sungguhan.
+//!
+//! Test JWKS sengaja menahan `JWKS_TEST_LOCK` (std Mutex) melewati
+//! `await` supaya cache JWKS global tidak dipakai silang antar test —
+//! clippy `await_holding_lock` dimatikan untuk file ini karena itu
+//! disengaja dan lock-nya hanya dipegang selama satu test.
+
+#![allow(clippy::await_holding_lock)]
 
 use laravel::http::client;
 use laravel::{Application, config::Env};
@@ -503,4 +510,366 @@ fn oauth1_signature_matches_rfc_5849_example() {
         "pfkkdhi9sl3r4s00",
     );
     assert_eq!(signature, "tR3+Ty81lMeYAr/Fid0kMTYa/WM=");
+}
+
+/// --- Verifikasi ID token (perbaikan review 2026-12-02) ---
+///
+/// Test yang menyentuh JWKS memakai kunci RSA yang dibuat per test dan
+/// JWKS palsu di URL yang sama, sementara cache JWKS bersifat global
+/// (satu proses test). Supaya test tidak saling memakai cache, setiap
+/// test JWKS mengunci [`JWKS_TEST_LOCK`] dan memanggil
+/// `clear_jwks_cache()` dulu.
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rsa::pkcs1v15::SigningKey;
+use rsa::sha2::Sha256;
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::traits::PublicKeyParts;
+use rsa::{RsaPrivateKey, RsaPublicKey};
+
+static JWKS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Pasangan kunci RSA test + JWKS-nya.
+struct TestKey {
+    private: RsaPrivateKey,
+    jwks: serde_json::Value,
+}
+
+impl TestKey {
+    fn generate() -> Self {
+        let private =
+            RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).expect("kunci RSA test bisa dibuat");
+        let public = RsaPublicKey::from(&private);
+        let jwks = json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "test-key",
+                "use": "sig",
+                "alg": "RS256",
+                "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+                "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+            }]
+        });
+        Self { private, jwks }
+    }
+
+    /// Tandatangani JWT RS256 dengan header + klaim ini.
+    fn sign(&self, header: serde_json::Value, claims: serde_json::Value) -> String {
+        let signing_key = SigningKey::<Sha256>::new(self.private.clone());
+        let header = URL_SAFE_NO_PAD.encode(header.to_string());
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let message = format!("{header}.{payload}");
+        let signature = signing_key.sign(message.as_bytes());
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("waktu sistem valid")
+        .as_secs() as i64
+}
+
+fn jwt_header() -> serde_json::Value {
+    json!({ "alg": "RS256", "kid": "test-key", "typ": "JWT" })
+}
+
+fn google_claims(now: i64) -> serde_json::Value {
+    json!({
+        "iss": "https://accounts.google.com",
+        "aud": "google-client-id",
+        "sub": "google-123",
+        "email": "taylor@laravel.com",
+        "email_verified": true,
+        "name": "Taylor",
+        "exp": now + 3600,
+        "iat": now,
+    })
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_accepts_issuer_without_https(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["iss"] = json!("accounts.google.com");
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    let user = provider
+        .user_from_token(&token)
+        .await
+        .expect("iss tanpa https:// diterima");
+    assert_eq!(user.id, "google-123");
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_accepts_second_audience(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["aud"] = json!("ios-client-id");
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let mut config =
+        ProviderConfig::new("google-client-id", "secret", "https://example.com/callback");
+    config.audiences = vec!["ios-client-id".to_owned()];
+    let provider = GoogleProvider::from_config(config);
+    let user = provider
+        .user_from_token(&token)
+        .await
+        .expect("aud kedua (iOS) diterima");
+    assert_eq!(user.id, "google-123");
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_wrong_audience(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["aud"] = json!("aplikasi-lain");
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_missing_exp(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims.as_object_mut().unwrap().remove("exp");
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_accepts_exp_within_leeway(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["exp"] = json!(unix_now() - 3);
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("exp 3 detik lalu masih dalam toleransi");
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_expired_beyond_leeway(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["exp"] = json!(unix_now() - 60);
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_future_iat(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["iat"] = json!(unix_now() + 3600);
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_non_rs256_alg(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let token = key.sign(
+        json!({ "alg": "HS256", "kid": "test-key", "typ": "JWT" }),
+        google_claims(unix_now()),
+    );
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+}
+
+#[laravel::test(app = create_app)]
+async fn jwks_with_ec_key_is_ignored(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let token = key.sign(jwt_header(), google_claims(unix_now()));
+    let mut jwks = key.jwks.clone();
+    jwks["keys"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "kty": "EC", "kid": "ec-key", "use": "sig", "alg": "ES256",
+            "crv": "P-256", "x": "abc", "y": "def",
+        }),
+    );
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", jwks);
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("kunci EC dilewati, kunci RSA tetap dipakai");
+}
+
+#[laravel::test(app = create_app)]
+async fn jwks_is_cached_for_five_minutes(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let token = key.sign(jwt_header(), google_claims(unix_now()));
+    let http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("login pertama berhasil");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("login kedua berhasil");
+    let jwks_requests = http
+        .sent()
+        .into_iter()
+        .filter(|request| request.url().contains("oauth2/v3/certs"))
+        .count();
+    assert_eq!(
+        jwks_requests, 1,
+        "JWKS seharusnya di-fetch sekali lalu di-cache"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn apple_jwt_accepts_services_id_audience(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let now = unix_now();
+    let token = key.sign(
+        jwt_header(),
+        json!({
+            "iss": "https://appleid.apple.com",
+            "aud": "com.example.services",
+            "sub": "apple-123",
+            "email": "taylor@privaterelay.appleid.com",
+            "email_verified": true,
+            "exp": now + 3600,
+            "iat": now,
+        }),
+    );
+    let _http = client::fake().with("appleid.apple.com/auth/keys", key.jwks.clone());
+
+    let mut config =
+        ProviderConfig::new("com.example.web", "secret", "https://example.com/callback");
+    config.audiences = vec!["com.example.services".to_owned()];
+    let provider = AppleProvider::from_config(config);
+    let user = provider
+        .user_from_token(&token)
+        .await
+        .expect("aud Services ID diterima");
+    assert_eq!(user.id, "apple-123");
+}
+
+#[laravel::test(app = create_app)]
+async fn check_claims_rejects_missing_exp(app: Application) {
+    let _app = app;
+    let claims = json!({
+        "iss": "https://appleid.apple.com",
+        "aud": "com.example.web",
+        "sub": "apple-123",
+    });
+    assert!(
+        laravel_socialite::jwt::check_claims(
+            &claims,
+            &["https://appleid.apple.com"],
+            &["com.example.web"]
+        )
+        .is_err()
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn check_claims_accepts_audience_array(app: Application) {
+    let _app = app;
+    let claims = json!({
+        "iss": "https://accounts.google.com",
+        "aud": ["android-client-id", "ios-client-id"],
+        "sub": "google-123",
+        "exp": unix_now() + 3600,
+    });
+    assert!(
+        laravel_socialite::jwt::check_claims(
+            &claims,
+            &["https://accounts.google.com", "accounts.google.com"],
+            &["ios-client-id"]
+        )
+        .is_ok()
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn check_claims_rejects_future_nbf(app: Application) {
+    let _app = app;
+    let claims = json!({
+        "iss": "https://accounts.google.com",
+        "aud": "google-client-id",
+        "sub": "google-123",
+        "exp": unix_now() + 3600,
+        "nbf": unix_now() + 3600,
+    });
+    assert!(
+        laravel_socialite::jwt::check_claims(
+            &claims,
+            &["https://accounts.google.com"],
+            &["google-client-id"]
+        )
+        .is_err()
+    );
 }

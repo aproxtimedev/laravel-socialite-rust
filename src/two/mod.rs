@@ -47,6 +47,11 @@ pub struct ProviderConfig {
     pub client_secret: String,
     /// URL callback yang didaftarkan ke provider.
     pub redirect_url: String,
+    /// Audience tambahan yang diterima saat verifikasi ID token, selain
+    /// `client_id` utama — mis. client ID Android + iOS untuk Google,
+    /// atau bundle ID iOS + Services ID untuk Apple. Diisi dari env
+    /// `<PROVIDER>_AUDIENCES` (dipisah koma) lewat [`crate::SocialiteConfig`].
+    pub audiences: Vec<String>,
     /// Scope tambahan di luar [`Provider::default_scopes`].
     pub scopes: Vec<String>,
     /// Parameter tambahan yang dikirim di authorize + token request
@@ -71,6 +76,14 @@ impl ProviderConfig {
             redirect_url: redirect_url.into(),
             ..Self::default()
         }
+    }
+
+    /// Audience yang diterima saat verifikasi ID token: `client_id`
+    /// utama ditambah [`ProviderConfig::audiences`].
+    pub fn audiences(&self) -> Vec<&str> {
+        std::iter::once(self.client_id.as_str())
+            .chain(self.audiences.iter().map(String::as_str))
+            .collect()
     }
 
     /// Apakah ketiga kunci wajib sudah terisi.

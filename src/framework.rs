@@ -38,6 +38,10 @@ pub struct SocialDriver<P: Provider> {
     /// Scope efektif yang dihitung saat driver dibuat. Disimpan sebagai
     /// `&'static str` (di-leak sekali, driver hidup selama aplikasi)
     /// karena `Driver::scopes` mengembalikan slice yang dipinjam.
+    /// Leak ini aman: factory driver dipanggil framework sekali saat
+    /// aplikasi start (`Drivers::build` di `laravel::auth::social`),
+    /// bukan per request — jadi hanya beberapa string pendek yang
+    /// di-leak sekali seumur hidup aplikasi.
     scopes: Vec<&'static str>,
 }
 

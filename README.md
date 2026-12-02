@@ -100,6 +100,9 @@ TWITTER_CLIENT_ID / TWITTER_CLIENT_SECRET / TWITTER_REDIRECT_URI
 TWITTER_OAUTH_2_CLIENT_ID / ... (falls back to TWITTER_*)
 X_CLIENT_ID / ... (falls back to X_OAUTH_2_*)
 APPLE_CLIENT_ID / APPLE_CLIENT_SECRET / APPLE_REDIRECT_URI
+GOOGLE_AUDIENCES / APPLE_AUDIENCES / FACEBOOK_AUDIENCES (comma-separated
+extra audiences accepted when verifying ID tokens, e.g. the Android
+client ID for Google or the Services ID for Apple)
 ```
 
 ### Apple (added provider)
@@ -110,12 +113,30 @@ following the app's own `apple.rs`:
 - `response_mode=form_post` — the callback is a **POST** with
   `code` + `state` in the form body (and `user` JSON on first login).
 - `client_secret` is the **ES256 JWT** signed with the `.p8` key
-  (generate it like the example app's `scripts/apple_client_secret.py`).
+  (header `kid` = Key ID; claims `iss` = Team ID, `sub` = client ID,
+  `aud` = `https://appleid.apple.com`, `exp` max 6 months from `iat`).
 - No userinfo endpoint: identity comes from the `id_token` claims
   (`sub`, `email`, `email_verified`). Name is only available from the
   first-login `user` JSON — use
   `AppleProvider::user_from_apple_callback(code, state, expected_state, first_login_user)`
   for that.
+
+### Verifying ID tokens (mobile flow)
+
+When the mobile app sends an ID token (Google/Apple `user_from_token`),
+the token is verified against the provider's JWKS:
+
+- **Multiple issuers/audiences** — Google accepts `iss`
+  `https://accounts.google.com` and `accounts.google.com`; `aud`
+  accepts the main client ID plus `<PROVIDER>_AUDIENCES` (e.g. Android
+  + iOS client IDs for Google, bundle ID + Services ID for Apple).
+- **JWKS is cached 5 minutes** per URL, so each login does not fetch
+  keys again. `laravel_socialite::clear_jwks_cache()` empties the cache
+  (use it in tests that fake JWKS, or on emergency key rotation).
+- **`exp` is required**; tokens without it are rejected. Server clock
+  skew is tolerated up to 5 seconds, and `iat`/`nbf` are checked when
+  present. Non-RSA keys in a JWKS are skipped, and the header `alg`
+  must be `RS256`.
 
 ### OAuth1 (Twitter)
 

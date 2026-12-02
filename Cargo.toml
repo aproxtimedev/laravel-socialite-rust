@@ -21,3 +21,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 thiserror = "2"
 url = "2"
+
+[dev-dependencies]
+# rand 0.8 (bukan 0.9): `rsa` 0.9 memakai `rand_core` 0.6, jadi OsRng
+# dari rand 0.9 tidak memenuhi `CryptoRng` yang dimintanya.
+rand = "0.8"
