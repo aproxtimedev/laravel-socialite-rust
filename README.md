@@ -27,6 +27,19 @@ use laravel_socialite::SocialiteConfig;
 // Tambahkan SocialiteConfig ke daftar section aplikasi, lalu isi env:
 // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, ...
 // (satu set *_CLIENT_ID / *_CLIENT_SECRET / *_REDIRECT_URI per provider)
+//
+// Wajib: daftarkan section-nya di `src/app.rs`, karena framework hanya
+// auto-discover section crate aplikasi sendiri (bukan section crate ini):
+//
+// ```rust
+// Application::configure().with_config(|config, env| {
+//     config.discover("laravel_socialite", env);
+// })
+// ```
+//
+// Tanpa ini, `section::<SocialiteConfig>()` gagal dengan
+// "the config section ... isn't set". Nama kuncinya memakai underscore
+// (`laravel_socialite`), yaitu `CARGO_CRATE_NAME` crate ini.
 ```
 
 Redirect handler:
