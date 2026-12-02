@@ -18,13 +18,16 @@
 //!   bundle ID iOS + Services ID).
 //! - JWKS di-**cache 5 menit** per URL (seperti PHP yang menyimpan kunci
 //!   Apple 5 menit), supaya tiap login tidak fetch ulang dan tidak kena
-//!   rate limit provider. Panggil [`clear_jwks_cache`] di test yang
-//!   memalsukan JWKS, supaya cache dari test lain tidak terpakai.
+//!   rate limit provider. Bila `kid` token tidak ada di cache (provider
+//!   baru merotasi kunci), JWKS diambil ulang sekali sebelum token
+//!   ditolak. Panggil [`clear_jwks_cache`] di test yang memalsukan JWKS,
+//!   supaya cache dari test lain tidak terpakai.
 //! - `exp` **wajib** ada; token tanpa `exp` ditolak. Selisih jam server
 //!   ditoleransi [`CLOCK_SKEW_LEEWAY`] (5 detik), dan `iat`/`nbf` dicek
 //!   bila ada.
 //! - Kunci non-RSA di JWKS dilewati (bukan membuat seluruh parsing
-//!   gagal), dan header `alg` harus `RS256`.
+//!   gagal), dan header `alg` harus `RS256`. Entri JWKS tanpa `kid`
+//!   juga dilewati — ia tidak bisa dicocokkan dengan token.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -80,12 +83,41 @@ pub async fn verify_rs256_token(
         .and_then(Value::as_str)
         .ok_or_else(|| Error::provider("ID token tidak membawa kid"))?;
 
-    let jwks = fetch_jwks(jwks_url).await?;
-    let key = jwks
-        .keys
-        .iter()
-        .find(|key| key.kid == kid)
-        .ok_or_else(|| Error::provider("JWKS tidak punya kunci untuk ID token ini"))?;
+    let jwks = fetch_jwks(jwks_url, false).await?;
+    let key = match jwks.keys.iter().find(|key| key.kid.as_deref() == Some(kid)) {
+        Some(key) => key.clone(),
+        None => {
+            // Provider mungkin baru merotasi kunci: ambil JWKS segar
+            // sekali sebelum menolak token, supaya token dengan `kid`
+            // baru tidak ditolak sampai cache 5 menit kedaluwarsa.
+            let fresh = fetch_jwks(jwks_url, true).await?;
+            fresh
+                .keys
+                .iter()
+                .find(|key| key.kid.as_deref() == Some(kid))
+                .ok_or_else(|| Error::provider("JWKS tidak punya kunci untuk ID token ini"))?
+                .clone()
+        }
+    };
+    verify_with_key(
+        header,
+        payload,
+        signature,
+        &key,
+        expected_issuers,
+        expected_audiences,
+    )
+}
+
+/// Verifikasi signature + klaim dengan satu kunci JWKS yang sudah dipilih.
+fn verify_with_key(
+    header: &str,
+    payload: &str,
+    signature: &str,
+    key: &Jwk,
+    expected_issuers: &[&str],
+    expected_audiences: &[&str],
+) -> Result<Value, Error> {
     let public_key = key
         .rsa_public_key()
         .ok_or_else(|| Error::provider("kunci JWKS bukan RSA"))?;
@@ -176,7 +208,11 @@ struct Jwks {
 
 #[derive(Debug, Clone, Deserialize)]
 struct Jwk {
-    kid: String,
+    /// ID kunci. Opsional: satu entri JWKS tanpa `kid` tidak boleh
+    /// membuat parsing seluruh daftar kunci gagal (entri itu dilewati
+    /// saat mencari kunci, karena tidak bisa dicocokkan).
+    #[serde(default)]
+    kid: Option<String>,
     /// Jenis kunci. Kunci non-RSA dilewati saat verifikasi (lihat
     /// [`Jwk::rsa_public_key`]) — `n`/`e` yang tidak ada tidak boleh
     /// membuat parsing seluruh daftar kunci gagal.
@@ -210,12 +246,15 @@ static JWKS_CACHE: LazyLock<Mutex<HashMap<String, CachedJwks>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Ambil JWKS, memakai cache 5 menit per URL bila masih segar.
-async fn fetch_jwks(url: &str) -> Result<Jwks, Error> {
-    if let Some(cached) = JWKS_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(url)
-        .filter(|cached| cached.fetched_at.elapsed() < JWKS_CACHE_TTL)
+/// `force_refresh` melewati cache (dipakai saat `kid` tidak ditemukan,
+/// karena provider mungkin baru merotasi kunci).
+async fn fetch_jwks(url: &str, force_refresh: bool) -> Result<Jwks, Error> {
+    if !force_refresh
+        && let Some(cached) = JWKS_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(url)
+            .filter(|cached| cached.fetched_at.elapsed() < JWKS_CACHE_TTL)
     {
         return Ok(cached.jwks.clone());
     }

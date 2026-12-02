@@ -144,12 +144,28 @@ the token is verified against the provider's JWKS:
   accepts the main client ID plus `<PROVIDER>_AUDIENCES` (e.g. Android
   + iOS client IDs for Google, bundle ID + Services ID for Apple).
 - **JWKS is cached 5 minutes** per URL, so each login does not fetch
-  keys again. `laravel_socialite::clear_jwks_cache()` empties the cache
-  (use it in tests that fake JWKS, or on emergency key rotation).
+  keys again. If the token's `kid` is missing from the cache (the
+  provider just rotated keys), the JWKS is fetched fresh once before
+  the token is rejected. `laravel_socialite::clear_jwks_cache()`
+  empties the cache (use it in tests that fake JWKS, or on emergency
+  key rotation).
 - **`exp` is required**; tokens without it are rejected. Server clock
   skew is tolerated up to 5 seconds, and `iat`/`nbf` are checked when
   present. Non-RSA keys in a JWKS are skipped, and the header `alg`
   must be `RS256`.
+
+For the mobile flow, the driver does not need a client secret or a
+redirect URL — only the client ID (plus extra audiences). Build it
+with `Manager::verifier` instead of `Manager::driver` (the latter
+requires all three keys via `missing_keys`):
+
+```rust
+let driver = manager.verifier("google", "android-client-id", &["ios-client-id"])?;
+let user = driver.user_from_token(&id_token).await?;
+```
+
+`verifier` builds a fresh driver on every call and never caches it,
+so it cannot be confused with the web driver from `driver()`.
 
 ### OAuth1 (Twitter)
 

@@ -1,24 +1,24 @@
 //! Apple (Sign in with Apple).
 //!
 //! Apple TIDAK ada di upstream Socialite core, tapi crate ini wajib
-//! menyertakannya karena aplikasi membutuhkannya. Logika di sini diambil
-//! dari `apple.rs` di app contoh, yang sudah jalan:
+//! menyertakannya karena aplikasi membutuhkannya.
 //!
 //! - Authorize URL memakai `response_mode=form_post` (wajib saat scope
 //!   meminta `name`/`email`), jadi callback datang sebagai POST form.
 //! - Apple tidak mendukung PKCE dan tidak punya userinfo endpoint:
 //!   identitas pengguna ada di klaim `id_token` dari token endpoint.
 //! - Client secret bukan secret statis, melainkan JWT ES256 yang dibuat
-//!   dari file `.p8` (lihat `scripts/apple_client_secret.py` di app
-//!   contoh) dan disimpan di `APPLE_CLIENT_SECRET`.
+//!   dari file `.p8`: header `kid` = Key ID, klaim `iss` = Team ID,
+//!   `sub` = client ID, `aud` = `https://appleid.apple.com`, `exp`
+//!   maksimal 6 bulan dari `iat`; disimpan di `APPLE_CLIENT_SECRET`.
 //! - Nama pengguna hanya ada di field `user` JSON pada callback login
 //!   pertama; email untuk link akun hanya dari `id_token` yang
 //!   terverifikasi, tidak pernah dari field `user`.
 //!
-//! Dua jalur dibedakan seperti di `apple.rs`: token yang datang langsung
-//! dari token endpoint lewat TLS cukup dicek `iss`/`aud`/`exp`-nya,
-//! sementara ID token yang diterima dari client (mis. aplikasi mobile)
-//! harus diverifikasi signature-nya terhadap JWKS Apple.
+//! Dua jalur dibedakan: token yang datang langsung dari token endpoint
+//! lewat TLS cukup dicek `iss`/`aud`/`exp`-nya, sementara ID token yang
+//! diterima dari client (mis. aplikasi mobile) harus diverifikasi
+//! signature-nya terhadap JWKS Apple.
 
 use std::future::Future;
 use std::pin::Pin;

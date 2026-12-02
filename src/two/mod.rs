@@ -4,8 +4,8 @@
 //! callback dari request. Crate ini tidak memegang session: [`Provider::redirect_url`]
 //! mengembalikan [`Redirect`] yang membawa URL beserta `state` dan
 //! `code_verifier` yang dibuat, supaya aplikasi menyimpannya sendiri di
-//! session (seperti `apple.rs` di app contoh) lalu memanggil
-//! [`Provider::user_from_code`] saat callback datang.
+//! session lalu memanggil [`Provider::user_from_code`] saat callback
+//! datang.
 //!
 //! Trait [`Provider`] sengaja object-safe (method async mengembalikan
 //! `Pin<Box<dyn Future>>`, pola yang sama dipakai framework di

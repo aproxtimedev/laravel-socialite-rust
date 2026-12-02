@@ -533,24 +533,33 @@ static JWKS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct TestKey {
     private: RsaPrivateKey,
     jwks: serde_json::Value,
+    kid: String,
 }
 
 impl TestKey {
     fn generate() -> Self {
+        Self::generate_with_kid("test-key")
+    }
+
+    fn generate_with_kid(kid: &str) -> Self {
         let private =
             RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).expect("kunci RSA test bisa dibuat");
         let public = RsaPublicKey::from(&private);
         let jwks = json!({
             "keys": [{
                 "kty": "RSA",
-                "kid": "test-key",
+                "kid": kid,
                 "use": "sig",
                 "alg": "RS256",
                 "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
                 "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
             }]
         });
-        Self { private, jwks }
+        Self {
+            private,
+            jwks,
+            kid: kid.to_owned(),
+        }
     }
 
     /// Tandatangani JWT RS256 dengan header + klaim ini.
@@ -572,7 +581,11 @@ fn unix_now() -> i64 {
 }
 
 fn jwt_header() -> serde_json::Value {
-    json!({ "alg": "RS256", "kid": "test-key", "typ": "JWT" })
+    jwt_header_with_kid("test-key")
+}
+
+fn jwt_header_with_kid(kid: &str) -> serde_json::Value {
+    json!({ "alg": "RS256", "kid": kid, "typ": "JWT" })
 }
 
 fn google_claims(now: i64) -> serde_json::Value {
@@ -872,4 +885,117 @@ async fn check_claims_rejects_future_nbf(app: Application) {
         )
         .is_err()
     );
+}
+
+/// --- Putaran kedua review (2026-12-02): refetch saat rotasi kunci,
+/// `kid` opsional, dan `Manager::verifier` untuk alur mobile ---
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_refetches_jwks_when_kid_is_unknown(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let old_key = TestKey::generate_with_kid("test-key");
+    let new_key = TestKey::generate_with_kid("test-key-2");
+    let token = new_key.sign(jwt_header_with_kid(&new_key.kid), google_claims(unix_now()));
+    // JWKS pertama hanya punya kunci lama; rotasi terjadi di antaranya.
+    let http = client::fake().with(
+        "googleapis.com/oauth2/v3/certs",
+        client::sequence()
+            .push(old_key.jwks.clone())
+            .push(new_key.jwks.clone()),
+    );
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("kid baru ditemukan setelah JWKS diambil ulang");
+    let jwks_requests = http
+        .sent()
+        .into_iter()
+        .filter(|request| request.url().contains("oauth2/v3/certs"))
+        .count();
+    assert_eq!(
+        jwks_requests, 2,
+        "JWKS diambil ulang sekali saat kid tidak ketemu"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn google_jwt_rejects_unknown_kid_after_refetch(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let token = key.sign(
+        jwt_header_with_kid("kid-yang-tidak-ada"),
+        google_claims(unix_now()),
+    );
+    let http = client::fake().with(
+        "googleapis.com/oauth2/v3/certs",
+        client::sequence()
+            .push(key.jwks.clone())
+            .push(key.jwks.clone()),
+    );
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    assert!(provider.user_from_token(&token).await.is_err());
+    let jwks_requests = http
+        .sent()
+        .into_iter()
+        .filter(|request| request.url().contains("oauth2/v3/certs"))
+        .count();
+    assert_eq!(
+        jwks_requests, 2,
+        "JWKS diambil ulang sekali sebelum menolak"
+    );
+}
+
+#[laravel::test(app = create_app)]
+async fn jwks_key_without_kid_is_ignored(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let key = TestKey::generate();
+    let other = TestKey::generate_with_kid("other-key");
+    let token = key.sign(jwt_header(), google_claims(unix_now()));
+    let mut jwks = key.jwks.clone();
+    let mut entry = other.jwks["keys"][0].clone();
+    entry.as_object_mut().unwrap().remove("kid");
+    jwks["keys"].as_array_mut().unwrap().insert(0, entry);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", jwks);
+
+    let provider =
+        GoogleProvider::new("google-client-id", "secret", "https://example.com/callback");
+    provider
+        .user_from_token(&token)
+        .await
+        .expect("entri tanpa kid dilewati, kunci RSA tetap dipakai");
+}
+
+#[laravel::test(app = create_app)]
+async fn manager_verifier_needs_only_client_id(app: Application) {
+    let _app = app;
+    let _lock = JWKS_TEST_LOCK.lock().unwrap();
+    laravel_socialite::clear_jwks_cache();
+    let manager = Manager::empty();
+    let driver = manager
+        .verifier("google", "google-client-id", &["ios-client-id"])
+        .expect("verifier dibuat tanpa client_secret/redirect_url");
+    assert!(manager.verifier("google", "", &[]).is_err());
+    assert!(Manager::empty().driver("google").is_err());
+
+    let key = TestKey::generate();
+    let mut claims = google_claims(unix_now());
+    claims["aud"] = json!("ios-client-id");
+    let token = key.sign(jwt_header(), claims);
+    let _http = client::fake().with("googleapis.com/oauth2/v3/certs", key.jwks.clone());
+    let user = driver
+        .user_from_token(&token)
+        .await
+        .expect("verifier memverifikasi ID token");
+    assert_eq!(user.id, "google-123");
 }

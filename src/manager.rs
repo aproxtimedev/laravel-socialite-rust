@@ -243,6 +243,19 @@ impl Manager {
                 keys: missing.join(", "),
             });
         }
+        self.build_provider_unchecked(name, config)
+    }
+
+    /// Bangun driver dari nama + config eksplisit, tanpa mengecek kunci
+    /// wajib dan tanpa cache. Dipakai [`Manager::verifier`] (alur mobile
+    /// yang hanya memverifikasi ID token) — untuk alur web biasa pakai
+    /// [`Manager::build_provider`] supaya `client_secret` dan
+    /// `redirect_url` yang kosong ketahuan sejak awal.
+    pub fn build_provider_unchecked(
+        &self,
+        name: &str,
+        config: ProviderConfig,
+    ) -> Result<Arc<dyn Provider>, Error> {
         let driver: Arc<dyn Provider> = match name {
             "google" => Arc::new(GoogleProvider::from_config(config)),
             "github" => Arc::new(GithubProvider::from_config(config)),
@@ -266,6 +279,31 @@ impl Manager {
             _ => return Err(Error::UnknownDriver(name.to_owned())),
         };
         Ok(driver)
+    }
+
+    /// Driver hanya untuk verifikasi ID token (alur mobile): cukup
+    /// `client_id` (+ audience tambahan di `audiences`).
+    /// `client_secret` dan `redirect_url` tidak dipakai di jalur ini dan
+    /// tidak dicek — secret Apple berupa JWT yang harus diperbarui tiap
+    /// ≤6 bulan, jadi alur mobile tidak seharusnya bergantung padanya.
+    /// Driver ini tidak di-cache: tiap panggilan membangun driver baru,
+    /// supaya tidak tertukar dengan driver web dari [`Manager::driver`].
+    /// `client_id` yang kosong tetap error (`MissingConfiguration`).
+    pub fn verifier(
+        &self,
+        name: &str,
+        client_id: &str,
+        audiences: &[&str],
+    ) -> Result<Arc<dyn Provider>, Error> {
+        if client_id.is_empty() {
+            return Err(Error::MissingConfiguration {
+                provider: name.to_owned(),
+                keys: "client_id".to_owned(),
+            });
+        }
+        let mut config = ProviderConfig::new(client_id, "", "");
+        config.audiences = audiences.iter().map(|aud| (*aud).to_owned()).collect();
+        self.build_provider_unchecked(name, config)
     }
 
     /// Daftarkan factory driver kustom (upstream: `extend()`).
