@@ -12,7 +12,7 @@ Upstream PHP package is mirrored as closely as Rust allows (see
 ```toml
 [dependencies]
 laravel-socialite = { git = "https://github.com/aproxtimedev/laravel-socialite-rust" }
-# atau path lokal saat pengembangan:
+# or a local path during development:
 # laravel-socialite = { path = "../laravel-socialite-rs" }
 ```
 
@@ -24,12 +24,12 @@ or wherever the app's sections live):
 ```rust
 use laravel_socialite::SocialiteConfig;
 
-// Tambahkan SocialiteConfig ke daftar section aplikasi, lalu isi env:
+// Add SocialiteConfig to the app's section list, then fill in the env:
 // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, ...
-// (satu set *_CLIENT_ID / *_CLIENT_SECRET / *_REDIRECT_URI per provider)
+// (one *_CLIENT_ID / *_CLIENT_SECRET / *_REDIRECT_URI set per provider)
 //
-// Wajib: daftarkan section-nya di `src/app.rs`, karena framework hanya
-// auto-discover section crate aplikasi sendiri (bukan section crate ini):
+// Required: register the section in `src/app.rs`, because the framework
+// only auto-discovers the app crate's own sections (not this crate's):
 //
 // ```rust
 // Application::configure().with_config(|config, env| {
@@ -37,9 +37,9 @@ use laravel_socialite::SocialiteConfig;
 // })
 // ```
 //
-// Tanpa ini, `section::<SocialiteConfig>()` gagal dengan
-// "the config section ... isn't set". Nama kuncinya memakai underscore
-// (`laravel_socialite`), yaitu `CARGO_CRATE_NAME` crate ini.
+// Without this, `section::<SocialiteConfig>()` fails with
+// "the config section ... isn't set". The key uses underscores
+// (`laravel_socialite`), which is this crate's `CARGO_CRATE_NAME`.
 ```
 
 Redirect handler:
@@ -53,8 +53,8 @@ pub async fn redirect() -> laravel::Result<Redirect> {
     let mut manager = Manager::new(config);
     let driver = manager.driver("google")?;
     let redirect = driver.redirect_url();
-    // Simpan di session: redirect.state dan redirect.code_verifier
-    // (bila ada), lalu:
+    // Store in the session: redirect.state and redirect.code_verifier
+    // (if present), then:
     Ok(Redirect::to(redirect.url))
 }
 ```
@@ -74,7 +74,7 @@ pub async fn callback(
     let user = driver
         .user_from_code(code, Some(state), stored_state, stored_verifier)
         .await?;
-    // find_or_create dari user.email / user.id, lalu login.
+    // find_or_create from user.email / user.id, then log in.
     Ok(Redirect::to("/home"))
 }
 ```
@@ -183,11 +183,12 @@ so it cannot be confused with the web driver from `driver()`.
 ```rust
 let provider = manager.twitter_oauth1()?;
 let temporary = provider.temporary_credentials().await?;
-// Simpan temporary (token + secret) di session, redirect ke:
+// Store the temporary credentials (token + secret) in the session,
+// then redirect to:
 let url = provider.authorization_url(&temporary);
 // Callback: oauth_token + oauth_verifier ->
 let token = provider.token_credentials(&temporary, &verifier).await?;
-let user = provider.user(&token).await?; // atau user_from_token_and_secret(...)
+let user = provider.user(&token).await?; // or user_from_token_and_secret(...)
 ```
 
 HMAC-SHA1 signing follows RFC 5849 (verified against the RFC's own
